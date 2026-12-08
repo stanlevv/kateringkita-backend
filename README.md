@@ -368,3 +368,186 @@ npm run dev
 ## 📄 Lisensi
 
 Proyek ini dilisensikan di bawah lisensi [MIT](LICENSE).
+
+## Panduan Tim
+
+Baca sampai habis sebelum mulai coding. Banyak masalah "di laptop A jalan, di laptop B tidak" sudah dijelaskan penyebabnya di bagian 6.
+
+### 1. Gambaran proyek
+
+| Bagian                                    | Repo                              | Teknologi                                     | Jalan di |
+| ----------------------------------------- | --------------------------------- | --------------------------------------------- | -------- |
+| Backend (API)                             | `stanlevv/kateringkita-backend`   | Node.js 22+, Express 5, TypeScript, MySQL     | Heroku   |
+| Web (pembeli, panel penjual, panel admin) | `stanlevv/kateringkita-frontend`  | Next.js 16, Tailwind v4, shadcn/ui            | Vercel   |
+| Mobile (pembeli)                          | `rohanrifqii/kateringkita-mobile` | Flutter 3.47, Dart 3.13, Java 17              | Android  |
+| Database produksi                         |                                   | TiDB (kompatibel MySQL, tapi tidak 100% sama) | Cloud    |
+
+Semua klien (web dan mobile) memanggil API yang sama: `https://<backend>/api/v1`.
+
+**Penting:**
+
+- Merge ke `main` di repo frontend langsung deploy ke Vercel (produksi).
+- Deploy backend ke Heroku menjalankan migrasi database produksi secara otomatis (`release: npm run migrate:prod`).
+
+### 2. Yang harus dipasang dulu
+
+| Alat                  | Versi                                                         | Cek dengan          |
+| --------------------- | ------------------------------------------------------------- | ------------------- |
+| Node.js               | **22.12 atau lebih baru** (backend menolak versi di bawahnya) | `node -v`           |
+| npm                   | ikut Node                                                     | `npm -v`            |
+| Git                   | terbaru                                                       | `git --version`     |
+| MySQL                 | 8.4 (hanya untuk test backend)                                | `mysql --version`   |
+| Flutter               | 3.47.x stable (hanya untuk mobile)                            | `flutter --version` |
+| Java                  | 17 (bawaan Android Studio)                                    | `java -version`     |
+| GitHub CLI (opsional) | terbaru                                                       | `gh --version`      |
+
+### 3. Setup langkah demi langkah
+
+#### 3.1 Sekali saja: atur Git agar akhir baris tidak rusak (Windows)
+
+```bash
+git config --global core.autocrlf input
+```
+
+Tanpa ini, Git di Windows mengubah akhir baris jadi CRLF, lalu `npm run format:check` gagal di semua file. Kalau sudah terlanjur clone, clone ulang setelah perintah di atas.
+
+#### 3.2 Backend
+
+```bash
+git clone https://github.com/stanlevv/kateringkita-backend.git
+cd kateringkita-backend
+npm ci
+cp .env.example .env
+```
+
+Isi `.env`. Nilai rahasia **minta langsung ke pemegang akun** (lewat chat pribadi, bukan grup, bukan commit):
+
+| Variabel                                                               | Wajib      | Catatan                                                                       |
+| ---------------------------------------------------------------------- | ---------- | ----------------------------------------------------------------------------- |
+| `DATABASE_URL`                                                         | ya         | harus diawali `mysql://`                                                      |
+| `JWT_SECRET`                                                           | ya         | minimal 32 karakter                                                           |
+| `PORT`                                                                 | tidak      | default 5000                                                                  |
+| `CORS_ORIGIN`                                                          | tidak      | isi `http://localhost:3000` agar web lokal bisa memanggil API                 |
+| `TEST_DATABASE_URL`                                                    | untuk test | nama database **harus berakhiran `_test`**                                    |
+| `INTERNAL_API_SECRET`                                                  | tidak      | harus sama dengan nilai di web                                                |
+| `R2_*`, `SMTP_*`, `MIDTRANS_*`, `GEMINI_*`, `FIREBASE_SERVICE_ACCOUNT` | tidak      | kosong = fitur terkait (upload foto, email, pembayaran, AI, push) tidak aktif |
+
+Jalankan:
+
+```bash
+npm run dev        # server di http://localhost:5000
+```
+
+#### 3.3 Database untuk test backend
+
+Test backend **butuh MySQL lokal** dan mengosongkan isi database setiap kali jalan. Jangan pernah arahkan ke database produksi.
+
+```sql
+CREATE DATABASE kateringkita_test;
+```
+
+```env
+TEST_DATABASE_URL=mysql://root:<sandi>@127.0.0.1:3306/kateringkita_test
+```
+
+```bash
+npm run migrate
+npm test           # lama, bisa lebih dari 1 jam
+```
+
+Pengaman bawaan: test menolak jalan bila nama database tidak berakhiran `_test`.
+
+Jangan jalankan dua `npm test` bersamaan pada database test yang sama, karena hasilnya akan saling merusak.
+
+Kalau tidak punya MySQL lokal, cukup push ke branch lalu biarkan CI GitHub yang menjalankan test (CI memakai MySQL 8.4 sendiri).
+
+### 4. Alur kerja harian
+
+1. Selalu `git pull` di `main` sebelum mulai.
+2. Buat branch: `feat/...`, `fix/...`, `docs/...`, `chore/...`, `refactor/...`. **Jangan commit langsung ke `main`.**
+3. Commit gaya Conventional Commits berbahasa Indonesia, misalnya `fix(pesanan): ...`.
+4. Sebelum push, jalankan cek yang sama dengan CI:
+   - Backend: `npm run format:check && npm run lint && npm run typecheck && npm run build`
+   - Web: `npm run format:check && npm run lint && npx tsc --noEmit && npm test && npm run build`
+5. Buat pull request, tunggu CI hijau, minta minimal satu orang review.
+6. Merge hanya setelah disetujui. Ingat: merge web = deploy produksi.
+
+### 5. Yang TIDAK boleh dilakukan
+
+- **Jangan commit rahasia**: `.env`, `.env.local`, kunci API, sandi, kredensial database, `google-services.json`. Variabel baru cukup ditambahkan namanya ke `.env.example`.
+- **Jangan ubah file migrasi lama** di `database/migrations`. Perubahan skema selalu file migrasi baru dengan nomor berikutnya.
+- **Jangan pakai SQL yang hanya ada di MySQL** tanpa cek TiDB (produksi). Di lokal jalan, di produksi bisa gagal.
+- **Jangan ganti nama** path API, nama field JSON, kode error (`MAINTENANCE`, `UNAUTHENTICATED`, dll.), nama tabel/kolom, atau nama env var. Mobile dan web bergantung pada nama-nama itu. Lihat `CONTRIBUTING.md` di repo backend.
+- **Jangan arahkan test backend ke database produksi.**
+- **Jangan force push** ke `main` atau ke branch orang lain.
+- **Jangan merge PR sendiri** tanpa review.
+- **Jangan jalankan alat scan keamanan** (sqlmap, nuclei, ffuf, dll.) ke server produksi.
+- **Jangan pakai tanda pisah panjang** di teks UI, komentar, atau dokumen (gaya tim).
+
+### 6. "Di laptop dia jalan, di laptop aku tidak": penyebab umum
+
+| Gejala                                                   | Penyebab                                                   | Solusi                                                                                                         |
+| -------------------------------------------------------- | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| Backend tidak mau start, error env                       | `.env` kosong atau salah format. `.env` tidak ikut di Git  | Salin `.env.example`, minta nilai rahasia; `DATABASE_URL` diawali `mysql://`, `JWT_SECRET` minimal 32 karakter |
+| `npm ci` gagal / error engine                            | Node di bawah 22.12                                        | Pasang Node 22 LTS atau lebih baru                                                                             |
+| `format:check` gagal di semua file                       | Akhir baris CRLF (Windows)                                 | Bagian 3.1, lalu clone ulang                                                                                   |
+| Test backend: "DB uji tidak bisa dihubungi"              | MySQL lokal tidak menyala atau `TEST_DATABASE_URL` kosong  | Nyalakan MySQL, buat `kateringkita_test`, atau andalkan CI                                                     |
+| Test menolak jalan: "nama DB uji harus berakhiran _test" | Pengaman bekerja                                           | Pakai database bernama `..._test`                                                                              |
+| Web lokal: login/data gagal, error CORS                  | `CORS_ORIGIN` backend tidak memuat `http://localhost:3000` | Tambahkan di `.env` backend                                                                                    |
+| Web lokal tidak menampilkan data                         | `BACKEND_API_URL` kosong atau salah                        | Isi di `.env.local`, restart `npm run dev`                                                                     |
+| Mobile tidak bisa konek ke backend lokal                 | Memakai `localhost` di HP/emulator                         | Pakai `10.0.2.2` (emulator) atau IP laptop (HP asli)                                                           |
+| Flutter error merah semua                                | Versi Flutter/Java beda                                    | Flutter 3.47.x, Java 17; `flutter clean && flutter pub get`                                                    |
+| Upload foto, email, bayar, AI tidak jalan di lokal       | Kunci `R2_*`, `SMTP_*`, `MIDTRANS_*`, `GEMINI_*` kosong    | Normal di lokal; minta kunci sandbox bila perlu menguji                                                        |
+| Jam pesanan selisih 7 jam                                | Database disimpan UTC, tampilan WIB                        | Normal; jangan ubah zona waktu koneksi database                                                                |
+
+### 7. Yang perlu diketahui
+
+- **Satu database produksi** dipakai web dan mobile. Data uji di produksi terlihat pengguna asli.
+- **Pembayaran** lewat Midtrans (VA BCA/BNI/BRI, QRIS, online). Status lunas hanya dari webhook Midtrans yang sudah diverifikasi; jangan mengubah `payment_status` manual di database.
+- **Pesanan** yang tidak dibayar/dikonfirmasi tepat waktu dibatalkan otomatis oleh job di backend.
+- **Peran akun:** `customer`, `merchant` (penjual), `admin` (beberapa tingkat). Admin hanya boleh login lewat web.
+- **Mode pemeliharaan:** saat aktif, backend membalas `503` dengan kode `MAINTENANCE` untuk semua request.
+- **Push notification mobile** belum tersambung (lihat issue mobile #13).
+
+### Untuk tim mobile
+
+Aplikasi mobile ada di repo terpisah (`rohanrifqii/kateringkita-mobile`) dan memanggil API dari repo ini.
+
+```bash
+git clone https://github.com/rohanrifqii/kateringkita-mobile.git
+cd kateringkita-mobile
+flutter pub get
+flutter run   # default memakai backend produksi
+```
+
+Pakai backend lokal (jalankan `npm run dev` di repo ini dulu):
+
+```bash
+# Emulator Android: localhost laptop = 10.0.2.2
+flutter run --dart-define=API_BASE_URL=http://10.0.2.2:5000/api/v1
+# HP asli (satu WiFi dengan laptop): pakai IP laptop
+flutter run --dart-define=API_BASE_URL=http://192.168.x.x:5000/api/v1
+```
+
+Aturan untuk tim mobile:
+
+- Versi wajib: Flutter 3.47.x stable, Java 17. Error merah semua biasanya beda versi: `flutter clean && flutter pub get`.
+- `localhost` di HP atau emulator bukan laptop kamu.
+- Kontrak API (path, nama field JSON snake_case, kode error seperti `MAINTENANCE`, `UNAUTHENTICATED`, `RATE_LIMITED`) adalah sumber kebenaran di repo ini. Kalau butuh field atau endpoint baru, buat issue di repo backend dulu, jangan menebak.
+- Galat selalu berbentuk `{ error: { code, message, fields } }`; daftar berbentuk `{ data, meta }`.
+- Login dari mobile kirim `client: "mobile"`. Token mobile berlaku 30 hari.
+- Jangan commit `google-services.json` atau kunci apa pun.
+- Warna dan logo mengikuti web: token di `styles/kk-theme.css` dan `app/icon.svg` di repo frontend.
+
+Issue mobile yang terbuka: #13 push notification (prioritas tinggi), #14 akun penjual bisa login, #15 pesan mode pemeliharaan, #16 logo lama, #17 `GET /meta/settings`, #18 verifikasi email OTP, #19 warna teks, #20 paritas fitur, #21 status refund.
+
+### 8. Issue backend yang terbuka
+
+- #18 pembeli tidak diberi tahu saat refund
+- #19 laporan chat tidak bisa diselesaikan admin
+
+### 9. Kalau bingung
+
+1. Baca `README.md` dan `CONTRIBUTING.md` di masing-masing repo.
+2. Cek tab Actions di GitHub untuk melihat kenapa CI gagal.
+3. Tanya di grup tim, sertakan pesan error lengkap (tanpa sandi atau kunci).
