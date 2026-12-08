@@ -36,6 +36,10 @@ describe("canAccess (tingkat admin)", () => {
     ["support", "POST", "/tickets-arsip", false],
     ["support", "POST", "/broadcasts", false],
     ["ops", "POST", "/tickets/TK-20261113-7QPX/close", true],
+    // laporan chat: support boleh menyelesaikan, tidak boleh POST lain di bawah /chat-reports
+    ["support", "POST", "/chat-reports/12/resolve", true],
+    ["support", "POST", "/chat-reports/12", false],
+    ["support", "POST", "/chat-reports/abc/resolve", false],
     [null, "GET", "/merchants", false],
     [null, "POST", "/tickets/TK-20261113-7QPX/messages", false],
     // Express mencocokkan rute tanpa peduli huruf besar/kecil; penjagaan tingkat harus sama

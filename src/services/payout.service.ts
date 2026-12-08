@@ -6,7 +6,9 @@ import { ResultSetHeader, RowDataPacket } from "mysql2";
 import db from "../config/db";
 import { AppError } from "../utils/errors";
 import { PAYOUT_BANKS, getBankName, PayoutInput, RefundInput, BankAccountInput } from "../dto/payout.dto";
-import { recordAudit, withTransaction } from "./admin-audit.service";
+import { Conn, recordAudit, withTransaction } from "./admin-audit.service";
+import { createRefundNotification } from "./notification.service";
+import { refundMidtrans } from "../utils/midtrans";
 
 // Cara uang mengalir: pembayaran non-tunai (VA dan online) masuk ke akun Midtrans milik platform, lalu admin
 // mentransfer bagian penjual secara manual (pencairan). Bagian penjual per pesanan selesai = subtotal (harga menu)
@@ -274,6 +276,62 @@ export async function listRefunds() {
   }));
 }
 
+// Mengunci baris pembayaran pesanan yang ada di antrean refund; undefined bila tidak ada.
+async function lockRefundDue(conn: Conn, code: string) {
+  const [[payment]] = await conn.query<RowDataPacket[]>(
+    `SELECT p.id, p.order_id, p.amount, o.customer_id FROM payments p JOIN orders o ON o.id = p.order_id
+     WHERE ${REFUND_DUE_SQL} AND o.code = ? FOR UPDATE`,
+    [code],
+  );
+  return payment;
+}
+
+// Menandai pembayaran dan pesanan `refunded`, lalu memberi tahu pembeli. Dipakai admin dan refund otomatis.
+async function settleRefund(conn: Conn, payment: RowDataPacket, code: string, reference: string) {
+  await conn.query(
+    "UPDATE payments SET status = 'refunded', refunded_at = UTC_TIMESTAMP(), refund_ref = ? WHERE id = ?",
+    [reference, payment.id],
+  );
+  await conn.query("UPDATE orders SET payment_status = 'refunded' WHERE id = ?", [payment.order_id]);
+  await createRefundNotification(conn, { customer_id: payment.customer_id, code }, payment.amount);
+}
+
+// Cara bayar yang dananya bisa dikembalikan lewat API Midtrans; Virtual Account tetap dikembalikan manual oleh admin.
+export const AUTO_REFUND_PAYMENT_TYPES = ["gopay", "shopeepay", "qris"];
+
+/**
+ * Mengembalikan dana pesanan lunas yang batal/kedaluwarsa secara otomatis lewat Midtrans, untuk e-wallet dan QRIS.
+ * Dipanggil setelah commit pembatalan (tidak di dalam transaksi, karena memanggil Midtrans). Bila cara bayarnya VA,
+ * pesanannya tidak di antrean refund, atau Midtrans menolak/tidak menjawab, tidak ada yang berubah: pesanan tetap di
+ * antrean refund admin. Dana hanya dianggap kembali bila Midtrans menjawab `status_code` "200".
+ * @param code kode pesanan
+ * @returns `true` bila dana berhasil dikembalikan dan ditandai; `false` bila tidak
+ */
+export async function refundAutomatically(code: string): Promise<boolean> {
+  // 1. Pastikan pesanan ada di antrean refund dan cara bayarnya bisa di-refund lewat API.
+  const [[due]] = await db.query<RowDataPacket[]>(
+    `SELECT p.amount, p.raw_payload FROM payments p JOIN orders o ON o.id = p.order_id WHERE ${REFUND_DUE_SQL} AND o.code = ?`,
+    [code],
+  );
+  const rawPayload = typeof due?.raw_payload === "string" ? JSON.parse(due.raw_payload) : due?.raw_payload;
+  if (!due || !AUTO_REFUND_PAYMENT_TYPES.includes(rawPayload?.payment_type)) return false;
+  // 2. Minta Midtrans mengembalikan dana; selain jawaban "200", biarkan admin yang menangani.
+  const result: Record<string, unknown> = await refundMidtrans(code, due.amount).catch((error: Error) => ({
+    status_message: error.message,
+  }));
+  if (String(result.status_code) !== "200") {
+    console.error(`Refund otomatis ${code} gagal: ${String(result.status_message)}; tetap di antrean refund admin`);
+    return false;
+  }
+  // 3. Tandai refunded; bila admin sudah menandainya lebih dulu, tidak ada yang diubah.
+  return withTransaction(async (conn) => {
+    const payment = await lockRefundDue(conn, code);
+    if (!payment) return false;
+    await settleRefund(conn, payment, code, `midtrans:${String(result.refund_chargeback_id ?? code)}`.slice(0, 100));
+    return true;
+  });
+}
+
 /**
  * Menandai bahwa dana pesanan sudah dikembalikan admin ke pembeli: baris pembayaran menjadi `refunded` (dengan waktu
  * dan nomor referensi transfer), status bayar pesanan menjadi `refunded`, dan tindakan dicatat di log audit.
@@ -286,17 +344,10 @@ export async function listRefunds() {
 export async function markRefunded(adminId: number, code: string, input: RefundInput) {
   return withTransaction(async (conn) => {
     // 1. Kunci pembayaran pesanan ini, hanya bila memang ada di antrean refund.
-    const [[payment]] = await conn.query<RowDataPacket[]>(
-      `SELECT p.id, p.order_id, p.amount FROM payments p JOIN orders o ON o.id = p.order_id WHERE ${REFUND_DUE_SQL} AND o.code = ? FOR UPDATE`,
-      [code],
-    );
+    const payment = await lockRefundDue(conn, code);
     if (!payment) throw new AppError(404, "NOT_FOUND", "Tidak ada dana yang perlu dikembalikan untuk pesanan ini.");
-    // 2. Ubah status pembayaran dan pesanan menjadi refunded.
-    await conn.query(
-      "UPDATE payments SET status = 'refunded', refunded_at = UTC_TIMESTAMP(), refund_ref = ? WHERE id = ?",
-      [input.reference, payment.id],
-    );
-    await conn.query("UPDATE orders SET payment_status = 'refunded' WHERE id = ?", [payment.order_id]);
+    // 2. Ubah status pembayaran dan pesanan menjadi refunded, lalu beri tahu pembeli.
+    await settleRefund(conn, payment, code, input.reference);
     // 3. Catat di log audit admin.
     await recordAudit(conn, {
       adminId,

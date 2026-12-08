@@ -8,7 +8,7 @@ import { z } from "zod";
 import { ResultSetHeader, RowDataPacket } from "mysql2";
 import db from "../config/db";
 import { AppError } from "../utils/errors";
-import { Conn, withTransaction } from "./admin-audit.service";
+import { Conn, recordAudit, withTransaction } from "./admin-audit.service";
 import { createChatNotification } from "./notification.service";
 import { createUpload, validateImageUrl } from "./upload.service";
 import { ListChatReportsQuery, SendMessageInput } from "../dto/order-chat.dto";
@@ -428,7 +428,7 @@ export async function reportChat(party: ChatParty, code: string, reason: string)
 
 // Kolom laporan untuk admin (alias rp = order_chat_reports, o = orders, u = akun pelapor).
 const REPORT_SELECT = `SELECT rp.id, rp.order_id, o.code AS order_code, rp.reporter_role, u.full_name AS reporter_name,
-    rp.reason, rp.created_at, rp.reviewed_at
+    rp.reason, rp.created_at, rp.reviewed_at, rp.resolved_at, rp.resolution_note
   FROM order_chat_reports rp JOIN orders o ON o.id = rp.order_id LEFT JOIN users u ON u.id = rp.reporter_user_id`;
 // Baris REPORT_SELECT → bentuk JSON laporan.
 const toChatReport = (row: RowDataPacket) => ({
@@ -439,6 +439,8 @@ const toChatReport = (row: RowDataPacket) => ({
   reason: row.reason as string,
   created_at: row.created_at as Date,
   reviewed_at: (row.reviewed_at ?? null) as Date | null,
+  resolved_at: (row.resolved_at ?? null) as Date | null,
+  resolution_note: (row.resolution_note ?? null) as string | null,
 });
 
 /**
@@ -451,7 +453,7 @@ const toChatReport = (row: RowDataPacket) => ({
  */
 export async function listChatReports(filter: ListChatReportsQuery) {
   const [rows] = await db.query<RowDataPacket[]>(
-    `${REPORT_SELECT} ORDER BY rp.reviewed_at IS NULL DESC, rp.created_at DESC, rp.id DESC LIMIT ? OFFSET ?`,
+    `${REPORT_SELECT} ORDER BY rp.resolved_at IS NULL DESC, rp.reviewed_at IS NULL DESC, rp.created_at DESC, rp.id DESC LIMIT ? OFFSET ?`,
     [filter.limit, (filter.page - 1) * filter.limit],
   );
   const [[countRow]] = await db.query<RowDataPacket[]>("SELECT COUNT(*) AS n FROM order_chat_reports");
@@ -478,4 +480,52 @@ export async function getChatReport(reportId: number) {
   if (!row) throw notFound();
   // 2. Sertakan seluruh riwayat chat pesanan itu.
   return { ...toChatReport(row), messages: await loadMessages(row.order_id) };
+}
+
+/**
+ * Admin menyelesaikan laporan chat: laporan ditandai selesai beserta catatannya, pelapor mendapat notifikasi `info`
+ * berisi catatan itu, dan tindakan dicatat di log audit `chat_report.resolve`.
+ * @param adminId  id admin yang menyelesaikan
+ * @param reportId id laporan dari path (NaN bila path bukan angka desimal)
+ * @param note     catatan admin yang sudah lolos resolveChatReportSchema
+ * @returns laporan seperti di {@link getChatReport}, beserta pesan-pesannya
+ * @throws 404 id tidak valid atau laporan tidak ada, 409 laporan sudah diselesaikan
+ */
+export async function resolveChatReport(adminId: number, reportId: number, note: string) {
+  if (!Number.isSafeInteger(reportId) || reportId < 1) throw new AppError(404, "NOT_FOUND", "Laporan tidak ditemukan.");
+  await withTransaction(async (conn) => {
+    // 1. Kunci laporannya; laporan yang sudah selesai tidak bisa diselesaikan lagi.
+    const [[report]] = await conn.query<RowDataPacket[]>(
+      `SELECT rp.id, rp.reporter_user_id, rp.resolved_at, o.code FROM order_chat_reports rp
+       JOIN orders o ON o.id = rp.order_id WHERE rp.id = ? FOR UPDATE`,
+      [reportId],
+    );
+    if (!report) throw new AppError(404, "NOT_FOUND", "Laporan tidak ditemukan.");
+    if (report.resolved_at) throw new AppError(409, "CONFLICT", "Laporan ini sudah diselesaikan.");
+    // 2. Tandai selesai; laporan yang belum pernah dibuka sekalian ditandai sudah dibuka.
+    await conn.query(
+      `UPDATE order_chat_reports SET resolved_at = UTC_TIMESTAMP(), resolved_by = ?, resolution_note = ?,
+         reviewed_at = COALESCE(reviewed_at, UTC_TIMESTAMP()) WHERE id = ?`,
+      [adminId, note, reportId],
+    );
+    // 3. Beri tahu pelapor (bila akunnya masih ada), lalu catat di log audit.
+    if (report.reporter_user_id)
+      await conn.query(
+        "INSERT INTO notifications (user_id, type, title, body, data, created_at) VALUES (?, 'info', ?, ?, ?, UTC_TIMESTAMP())",
+        [
+          report.reporter_user_id,
+          "Laporan chat sudah ditinjau",
+          `Laporan chat pesanan ${report.code}: ${note}`.slice(0, 255),
+          JSON.stringify({ order_code: report.code }),
+        ],
+      );
+    await recordAudit(conn, {
+      adminId,
+      action: "chat_report.resolve",
+      targetType: "chat_report",
+      targetId: reportId,
+      after: { note },
+    });
+  });
+  return getChatReport(reportId);
 }

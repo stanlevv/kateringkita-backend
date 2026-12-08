@@ -93,7 +93,7 @@ import {
   getAdminTicketHandler,
   closeAdminTicketHandler,
 } from "../handlers/ticket.handler";
-import { getChatReportHandler, listChatReportsHandler } from "../handlers/order-chat.handler";
+import { getChatReportHandler, listChatReportsHandler, resolveChatReportHandler } from "../handlers/order-chat.handler";
 import { validate } from "../middleware/validate";
 import { adminAccountUpdateSchema } from "../dto/admin-user.dto";
 import { registerCustomerSchema, registerMerchantSchema } from "../dto/auth.dto";
@@ -270,10 +270,11 @@ admin.get("/tickets/:code", getAdminTicketHandler);
 admin.post("/tickets/:code/messages", replyAdminTicketHandler);
 admin.post("/tickets/:code/close", closeAdminTicketHandler);
 
-// Chat pesanan yang dilaporkan pembeli atau penjual; semua tingkat admin boleh membaca, tidak ada rute untuk menulis.
-// Hanya chat yang dilaporkan yang bisa dibaca, lewat laporannya.
+// Chat pesanan yang dilaporkan pembeli atau penjual; semua tingkat admin boleh membaca dan menyelesaikan laporan.
+// Hanya chat yang dilaporkan yang bisa dibaca, lewat laporannya; isi chat sendiri tidak bisa diubah admin.
 admin.get("/chat-reports", listChatReportsHandler);
 admin.get("/chat-reports/:id", getChatReportHandler);
+admin.post("/chat-reports/:id/resolve", resolveChatReportHandler);
 
 // Path admin yang tidak dikenal berhenti di sini (404), tidak diteruskan ke router /api/v1 lain.
 admin.use(() => {

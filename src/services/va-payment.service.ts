@@ -25,8 +25,9 @@ import {
   isValidNotification,
   getMidtransStatus,
 } from "../utils/midtrans";
-import { withTransaction } from "./admin-audit.service";
+import { afterCommit, withTransaction } from "./admin-audit.service";
 import { getMyOrder } from "./order.service";
+import { refundAutomatically } from "./payout.service";
 import { transitionOrder } from "./order-status.service";
 
 // Galat 409: pesanan tidak dalam keadaan yang bisa dibayar.
@@ -287,6 +288,8 @@ export async function handleMidtransNotification(notification: Record<string, un
       await transitionOrder(conn, code, "pay", { kind: "system" }).catch((error: unknown) => {
         if (!(error instanceof AppError) || error.status !== 409) throw error;
         console.error(`VA ${code} lunas tetapi pesanan tidak bisa dikonfirmasi: ${error.message}`);
+        // Dibayar setelah pesanan batal/kedaluwarsa: dananya masuk antrean refund, coba kembalikan otomatis.
+        afterCommit(conn, () => refundAutomatically(code));
       });
     }
     // 7. Simpan status baru, jawaban Midtrans, dan transaction_id (halaman Snap baru mengetahuinya dari webhook).

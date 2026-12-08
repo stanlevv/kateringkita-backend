@@ -4,7 +4,9 @@
 import { RowDataPacket } from "mysql2";
 import { PoolConnection } from "mysql2/promise";
 import { AppError } from "../utils/errors";
+import { afterCommit } from "./admin-audit.service";
 import { createOrderNotification } from "./notification.service";
+import { refundAutomatically } from "./payout.service";
 import { releaseStock } from "./order-stock.service";
 
 /** Status pesanan, sama dengan nilai kolom `orders.status`. */
@@ -193,12 +195,15 @@ export async function transitionOrder(
     "INSERT INTO order_status_logs (order_id, from_status, to_status, actor_user_id) VALUES (?, ?, ?, ?)",
     [order.id, fromStatus, rule.to, actor.kind === "system" ? null : actor.userId],
   );
+  const paid = order.payment_status === "paid";
   if (actor.kind !== "customer")
     await createOrderNotification(
       conn,
-      { customer_id: order.customer_id, merchant_id: order.merchant_id, code },
+      { customer_id: order.customer_id, merchant_id: order.merchant_id, code, paid },
       rule.to,
       cancelReason,
     );
+  // 8. Pesanan lunas yang batal: coba kembalikan dananya otomatis lewat Midtrans setelah commit (e-wallet/QRIS).
+  if (isCancel && paid) afterCommit(conn, () => refundAutomatically(code));
   return { id: order.id, dari: fromStatus, ke: rule.to };
 }

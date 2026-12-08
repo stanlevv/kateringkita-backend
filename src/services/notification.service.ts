@@ -57,7 +57,7 @@ export const ORDER_NOTIFICATION_TEMPLATES: Partial<
  */
 export async function createOrderNotification(
   conn: Pick<PoolConnection, "query">,
-  order: { customer_id: number | null; merchant_id: number; code: string },
+  order: { customer_id: number | null; merchant_id: number; code: string; paid?: boolean },
   toStatus: Status,
   reason: string | null,
 ): Promise<void> {
@@ -69,12 +69,42 @@ export async function createOrderNotification(
   const [[merchant]] = await conn.query<RowDataPacket[]>("SELECT business_name FROM merchants WHERE id = ?", [
     order.merchant_id,
   ]);
-  const { title, body } = template({ code: order.code, merchantName: merchant.business_name, reason });
+  const filled = template({ code: order.code, merchantName: merchant.business_name, reason });
+  const title = filled.title;
+  // Pesanan lunas yang batal: dananya akan dikembalikan. Kalimat ini diberi tempat supaya tidak terpotong alasan panjang.
+  const refundNote =
+    order.paid && (toStatus === "cancelled" || toStatus === "expired") ? " Dana akan dikembalikan." : "";
+  const body = filled.body.slice(0, 255 - refundNote.length) + refundNote;
   await conn.query(
     "INSERT INTO notifications (user_id, type, title, body, data, created_at) VALUES (?, 'order_status', ?, ?, ?, UTC_TIMESTAMP())",
-    [order.customer_id, title, body.slice(0, 255), JSON.stringify({ order_code: order.code, status: toStatus })],
+    [order.customer_id, title, body, JSON.stringify({ order_code: order.code, status: toStatus })],
   );
   // 3. Push setelah commit; nilai disalin sekarang karena `conn` sudah dilepas saat tugas jalan.
+  const customerId = order.customer_id;
+  const data = { type: "order_status" as const, order_code: order.code };
+  afterCommit(conn, () => sendPushToUser(customerId, { title, body, data }));
+}
+
+/**
+ * Memberi tahu pembeli bahwa dana pesanannya sudah dikembalikan (notifikasi `order_status`, plus push setelah commit).
+ * Dipanggil di dalam transaksi penandaan refund, baik oleh admin maupun oleh refund otomatis Midtrans.
+ * @param conn   koneksi di dalam transaksi pemanggil
+ * @param order  id pembeli (null untuk pesanan meja tanpa akun) dan kode pesanan
+ * @param amount jumlah yang dikembalikan, dalam rupiah
+ * @returns tidak ada; tidak menyimpan apa pun bila pesanan tidak punya pembeli
+ */
+export async function createRefundNotification(
+  conn: Pick<PoolConnection, "query">,
+  order: { customer_id: number | null; code: string },
+  amount: number,
+): Promise<void> {
+  if (!order.customer_id) return;
+  const title = "Dana sudah dikembalikan";
+  const body = `Dana Rp${amount.toLocaleString("id-ID")} untuk pesanan ${order.code} sudah dikembalikan.`;
+  await conn.query(
+    "INSERT INTO notifications (user_id, type, title, body, data, created_at) VALUES (?, 'order_status', ?, ?, ?, UTC_TIMESTAMP())",
+    [order.customer_id, title, body, JSON.stringify({ order_code: order.code, status: "refunded" })],
+  );
   const customerId = order.customer_id;
   const data = { type: "order_status" as const, order_code: order.code };
   afterCommit(conn, () => sendPushToUser(customerId, { title, body, data }));
