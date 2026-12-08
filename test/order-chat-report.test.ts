@@ -24,7 +24,17 @@ const confirmedOrder = async () => {
   return code;
 };
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
-const REPORT_KEYS = ["created_at", "id", "order_code", "reason", "reporter_name", "reporter_role", "reviewed_at"];
+const REPORT_KEYS = [
+  "created_at",
+  "id",
+  "order_code",
+  "reason",
+  "reporter_name",
+  "reporter_role",
+  "resolution_note",
+  "resolved_at",
+  "reviewed_at",
+];
 
 beforeAll(async () => {
   setup = await prepareCheckout();
@@ -206,6 +216,75 @@ describe("reviewed_at: laporan sudah dibuka admin (F34)", () => {
     const newer = before.find((reportId: number) => reportId !== older)!;
     expect(before).toEqual([newer, older]);
     await get(`/admin/chat-reports/${newer}`, superToken).expect(200);
+    expect(await ids()).toEqual([older, newer]);
+  });
+});
+
+describe("POST /admin/chat-reports/:id/resolve", () => {
+  // Kosongkan laporan lalu buat satu laporan pembeli baru; mengembalikan kode pesanan dan id laporannya.
+  const freshReport = async () => {
+    await db.query("DELETE FROM order_chat_reports");
+    const code = await confirmedOrder();
+    await post(`/orders/${code}/chat-report`, setup.customerToken, { reason: "Penjual kasar" }).expect(201);
+    return { code, id: Number((await get("/admin/chat-reports", superToken)).body.data[0].id) };
+  };
+
+  test("admin menyelesaikan: laporan tertandai, pelapor dapat notifikasi info, tercatat di audit", async () => {
+    const { code, id } = await freshReport();
+    const res = await post(`/admin/chat-reports/${id}/resolve`, supportToken, { note: "  Penjual sudah ditegur.  " });
+    expect(res.status).toBe(200);
+    expect(res.body.data).toMatchObject({
+      id,
+      resolution_note: "Penjual sudah ditegur.",
+      resolved_at: expect.stringMatching(ISO),
+    });
+    expect(res.body.data.reviewed_at).toMatch(ISO);
+    expect(res.body.data.messages).toEqual(expect.any(Array));
+
+    const [[notification]] = await db.query<RowDataPacket[]>(
+      "SELECT n.type, n.title, n.body, n.data FROM notifications n JOIN users u ON u.id = n.user_id WHERE u.email = 'budi@mail.com' ORDER BY n.id DESC LIMIT 1",
+    );
+    expect(notification).toMatchObject({
+      type: "info",
+      title: "Laporan chat sudah ditinjau",
+      body: `Laporan chat pesanan ${code}: Penjual sudah ditegur.`,
+      data: { order_code: code },
+    });
+    const [[audit]] = await db.query<RowDataPacket[]>(
+      "SELECT target_type, target_id, after_json FROM admin_audit_logs WHERE action = 'chat_report.resolve' ORDER BY id DESC LIMIT 1",
+    );
+    expect(audit).toMatchObject({
+      target_type: "chat_report",
+      target_id: String(id),
+      after_json: { note: "Penjual sudah ditegur." },
+    });
+  });
+
+  test("sudah selesai 409; catatan tidak valid 400; id tidak ada 404", async () => {
+    const { id } = await freshReport();
+    const invalid = await post(`/admin/chat-reports/${id}/resolve`, superToken, { note: "abcd" }).expect(400);
+    expect(invalid.body.error.fields).toEqual({ note: ["Catatan 5–500 karakter."] });
+    await post(`/admin/chat-reports/${id}/resolve`, superToken, {}).expect(400);
+    await post("/admin/chat-reports/999999/resolve", superToken, { note: "Sudah ditegur" }).expect(404);
+    await post("/admin/chat-reports/abc/resolve", superToken, { note: "Sudah ditegur" }).expect(404);
+    await post(`/admin/chat-reports/${id}/resolve`, superToken, { note: "Sudah ditegur" }).expect(200);
+    const again = await post(`/admin/chat-reports/${id}/resolve`, superToken, { note: "Sudah ditegur" }).expect(409);
+    expect(again.body.error.message).toBe("Laporan ini sudah diselesaikan.");
+  });
+
+  test("pembeli dan penjual 403", async () => {
+    const { id } = await freshReport();
+    await post(`/admin/chat-reports/${id}/resolve`, setup.customerToken, { note: "Sudah ditegur" }).expect(403);
+    await post(`/admin/chat-reports/${id}/resolve`, setup.tokenA, { note: "Sudah ditegur" }).expect(403);
+  });
+
+  test("urutan: laporan selesai di bawah laporan yang belum selesai", async () => {
+    const { code, id: older } = await freshReport();
+    await post(`/merchant/orders/${code}/chat-report`, setup.tokenA, { reason: "Pembeli mengancam" }).expect(201);
+    const ids = async () =>
+      (await get("/admin/chat-reports", superToken)).body.data.map((r: { id: number }) => Number(r.id));
+    const newer = (await ids()).find((reportId: number) => reportId !== older)!;
+    await post(`/admin/chat-reports/${newer}/resolve`, superToken, { note: "Sudah ditangani" }).expect(200);
     expect(await ids()).toEqual([older, newer]);
   });
 });

@@ -48,6 +48,13 @@ export const reportChatSchema = z.object({
   reason: z.string({ error: REASON_MSG }).trim().min(5, REASON_MSG).max(500, REASON_MSG),
 });
 
+const NOTE_MSG = "Catatan 5–500 karakter.";
+/** Isi `POST /admin/chat-reports/:id/resolve`: `note` 5–500 karakter, dikirim juga ke pelapor. */
+export const resolveChatReportSchema = z.object(
+  { note: z.string({ error: NOTE_MSG }).trim().min(5, NOTE_MSG).max(500, NOTE_MSG) },
+  { error: "Data laporan tidak valid." },
+);
+
 /** Query `GET /admin/chat-reports`: `page` mulai 1 dan `limit` 1–50 (bawaan 20), sama dengan daftar tiket. */
 export const listChatReportsSchema = listTicketsSchema;
 /** Query daftar laporan chat yang sudah lolos {@link listChatReportsSchema}. */

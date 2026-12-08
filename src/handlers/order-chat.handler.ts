@@ -10,6 +10,7 @@ import {
   listMessagesSchema,
   markReadSchema,
   reportChatSchema,
+  resolveChatReportSchema,
   sendMessageSchema,
 } from "../dto/order-chat.dto";
 import { AuthedRequest } from "../middleware/auth";
@@ -25,6 +26,7 @@ import {
   markRead,
   reportChat,
   requestChatUpload,
+  resolveChatReport,
   sendMessage,
 } from "../services/order-chat.service";
 
@@ -151,4 +153,18 @@ export const getChatReportHandler: RequestHandler = async (req, res) => {
   // Hanya angka desimal; Number() sendiri menerima "1e1" dan "0x10" sebagai 10 dan 16.
   const id = String(req.params.id);
   res.json({ data: await getChatReport(/^\d+$/.test(id) ? Number(id) : NaN) });
+};
+
+/**
+ * `POST /admin/chat-reports/:id/resolve`: admin menyelesaikan laporan chat dan mengabari pelapor.
+ * @param req permintaan dengan `:id` laporan dan isi `note` (diperiksa resolveChatReportSchema)
+ * @param res jawaban `{ data }` berisi laporan sesudah diselesaikan
+ * @returns selesai setelah jawaban dikirim
+ * @throws 400 catatan tidak valid, 404 laporan tidak ada, 409 laporan sudah diselesaikan
+ */
+export const resolveChatReportHandler: RequestHandler = async (req, res) => {
+  const id = String(req.params.id);
+  const { note } = parse(resolveChatReportSchema, req.body);
+  const reportId = /^\d+$/.test(id) ? Number(id) : NaN;
+  res.json({ data: await resolveChatReport((req as AuthedRequest).auth.userId, reportId, note) });
 };

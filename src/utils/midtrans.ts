@@ -48,6 +48,21 @@ async function callMidtrans(url: string, body?: unknown): Promise<Record<string,
 export const getMidtransStatus = (code: string) => callMidtrans(`${apiHost()}/v2/${encodeURIComponent(code)}/status`);
 
 /**
+ * Meminta Midtrans mengembalikan seluruh dana satu transaksi (hanya e-wallet dan QRIS; Virtual Account tidak bisa).
+ * `refund_key` = kode pesanan, jadi permintaan yang terkirim dua kali tidak mengembalikan dana dua kali.
+ * @param code   kode pesanan (dipakai sebagai `order_id` di Midtrans)
+ * @param amount jumlah yang dikembalikan, dalam rupiah
+ * @returns jawaban mentah Midtrans; berhasil bila `status_code` = "200"
+ * @throws 503 Midtrans belum diaktifkan, 502 Midtrans tidak menjawab
+ */
+export const refundMidtrans = (code: string, amount: number) =>
+  callMidtrans(`${apiHost()}/v2/${encodeURIComponent(code)}/refund`, {
+    refund_key: code,
+    amount,
+    reason: "Pesanan dibatalkan",
+  });
+
+/**
  * Membuat Virtual Account untuk satu pesanan. Satu pesanan hanya punya satu VA (`order_id` = kode pesanan), dan masa
  * berlakunya tidak melewati batas waktu pesanan. Bila VA sudah pernah dibuat (misalnya permintaan sebelumnya putus
  * karena timeout), Midtrans menjawab 406 dan VA yang sudah ada diambil dari status transaksi.
