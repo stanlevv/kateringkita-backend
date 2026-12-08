@@ -9,13 +9,13 @@ import { AppError } from "../utils/errors";
 // Mengubah /settings juga khusus super.
 const SUPER_ONLY_PATHS = /^\/(admins|ai-|finance|payouts|refunds|server-)/;
 
-// Tiket bantuan (CS) = pekerjaan admin support: semua tingkat boleh GET dan POST (balas, tutup).
-const TICKET_PATHS = /^\/tickets(\/|$)/;
+// Pekerjaan admin support (CS): tiket bantuan (balas, tutup) dan menyelesaikan laporan chat; semua tingkat boleh POST.
+const SUPPORT_POST_PATHS = /^\/(tickets(\/|$)|chat-reports\/\d+\/resolve$)/;
 
 /**
  * Menentukan apakah admin dengan tingkat tertentu boleh menjalankan request ini.
  * Aturannya: super boleh semua; ops boleh semua kecuali path khusus super; support hanya boleh GET di luar path khusus
- * super, ditambah POST ke /tickets…. Rute Express tidak peka huruf besar/kecil (/Admins = /admins), jadi path dicek
+ * super, ditambah POST ke /tickets… dan /chat-reports/:id/resolve. Rute Express tidak peka huruf besar/kecil (/Admins = /admins), jadi path dicek
  * dalam huruf kecil.
  * @param level   tingkat admin (`"super"`, `"ops"`, `"support"`), atau `null` bila belum diatur
  * @param method  method HTTP, contoh `"GET"`, `"POST"`
@@ -27,7 +27,7 @@ export const canAccess = (level: string | null, method: string, rawPath: string)
   const superOnly = SUPER_ONLY_PATHS.test(path) || (method !== "GET" && path.startsWith("/settings"));
   if (level === "super") return true;
   if (superOnly) return false;
-  if (level === "support" && method === "POST" && TICKET_PATHS.test(path)) return true;
+  if (level === "support" && method === "POST" && SUPPORT_POST_PATHS.test(path)) return true;
   return level === "ops" || (level === "support" && method === "GET");
 };
 
