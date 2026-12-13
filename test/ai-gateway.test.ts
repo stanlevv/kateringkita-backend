@@ -193,6 +193,24 @@ describe("gateway & fallback", () => {
   });
 });
 
+describe("model reasoning", () => {
+  test("gpt-oss di Groq: reasoning_effort low dan max_tokens 2048; model lain tetap 1024 tanpa reasoning_effort", async () => {
+    await addProvider({ model: "openai/gpt-oss-20b" });
+    const fetch = vi.fn(async () => openai("Halo"));
+    vi.stubGlobal("fetch", fetch);
+    expect(await ai.ask("s", "p", { feature: "asisten" })).toBe("Halo");
+    const gptOss = JSON.parse((fetch.mock.calls[0] as any)[1].body);
+    expect(gptOss).toMatchObject({ model: "openai/gpt-oss-20b", max_tokens: 2048, reasoning_effort: "low" });
+
+    await db.query("DELETE FROM ai_providers");
+    await addProvider({ model: "llama-3.3-70b-versatile" });
+    await ai.ask("s", "p", { feature: "asisten" });
+    const llama = JSON.parse((fetch.mock.calls[1] as any)[1].body);
+    expect(llama.max_tokens).toBe(1024);
+    expect(llama).not.toHaveProperty("reasoning_effort");
+  });
+});
+
 describe("tenggat waktu", () => {
   test("tiap penyedia ditunggu paling lama 15 dtk; penyedia yang timeout dilewati ke penyedia berikutnya", async () => {
     await addProvider({ priority: 1 });

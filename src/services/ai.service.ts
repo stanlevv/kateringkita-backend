@@ -101,6 +101,18 @@ const toTokenUsage = (promptTokens: unknown, completionTokens: unknown, total: u
   };
 };
 
+/**
+ * Batas token keluaran dan tingkat "berpikir" untuk penyedia gaya OpenAI. Model reasoning gpt-oss (contoh
+ * `openai/gpt-oss-20b` di Groq) menghitung token berpikir ke dalam `max_tokens`; dengan tingkat bawaan (medium) dan
+ * 1024 token, jatahnya bisa habis sebelum jawaban ditulis sehingga jawaban kosong. Untuk model itu tingkat berpikir
+ * diturunkan ke "low" dan batasnya dinaikkan; model lain tetap 1024 token tanpa parameter tambahan.
+ * @param type  jenis penyedia
+ * @param model nama model
+ * @returns potongan isi permintaan: `max_tokens` dan, untuk gpt-oss di Groq, `reasoning_effort`
+ */
+export const completionLimits = (type: ProviderType, model: string) =>
+  type === "groq" && /gpt-oss/i.test(model) ? { max_tokens: 2048, reasoning_effort: "low" } : { max_tokens: 1024 };
+
 // Memanggil satu penyedia dengan prompt sistem (aturan untuk AI) dan pesan pengguna, paling lama `timeoutMs`. Gemini
 // memakai format generateContent milik Google; penyedia lain memakai format chat completions ala OpenAI. Jawaban kosong
 // dianggap gagal.
@@ -150,7 +162,7 @@ async function callProvider(
         body: JSON.stringify({
           model: provider.model,
           temperature: 0.4,
-          max_tokens: 1024,
+          ...completionLimits(provider.type, provider.model),
           messages: [
             { role: "system", content: system },
             { role: "user", content: message },
