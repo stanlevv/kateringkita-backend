@@ -4,7 +4,7 @@ import app from "../src/app";
 import db from "../src/config/db";
 import { env } from "../src/config/env";
 import { createAdmin } from "../src/scripts/create-admin";
-import { ai } from "../src/services/ai.service";
+import { AI_PROVIDER_TIMEOUT_MS, AI_TOTAL_BUDGET_MS, ai } from "../src/services/ai.service";
 import { cleanupServerLogs } from "../src/services/server-log.service";
 import { getWibDate } from "../src/services/merchant-quota.service";
 import { decrypt } from "../src/utils/crypto";
@@ -190,6 +190,39 @@ describe("gateway & fallback", () => {
     ]);
     fetch.mockImplementation(async () => new Response("{}", { status: 500 }));
     await expect(ai.ask("s", "p", { feature: "asisten" })).rejects.toMatchObject({ status: 502 });
+  });
+});
+
+describe("tenggat waktu", () => {
+  test("tiap penyedia ditunggu paling lama 15 dtk; penyedia yang timeout dilewati ke penyedia berikutnya", async () => {
+    await addProvider({ priority: 1 });
+    await addProvider({ provider: "openrouter", label: "OR", model: "m:free", api_key: "sk-or-12345678", priority: 2 });
+    const timeoutSpy = vi.spyOn(AbortSignal, "timeout");
+    const fetch = vi.fn(async (url: string) => {
+      if (url === GROQ_URL) throw new DOMException("timeout", "TimeoutError");
+      return openai("Halo dari OR");
+    });
+    vi.stubGlobal("fetch", fetch);
+    expect(await ai.ask("s", "p", { feature: "asisten" })).toBe("Halo dari OR");
+    expect(fetch.mock.calls.map((call) => call[0])).toEqual([GROQ_URL, OPENROUTER_URL]);
+    for (const [ms] of timeoutSpy.mock.calls) expect(ms).toBeLessThanOrEqual(AI_PROVIDER_TIMEOUT_MS);
+    timeoutSpy.mockRestore();
+  });
+
+  test("tenggat total habis → berhenti mencoba dan 502, penyedia berikutnya tidak dipanggil", async () => {
+    await addProvider({ priority: 1 });
+    await addProvider({ provider: "openrouter", label: "OR", model: "m:free", api_key: "sk-or-12345678", priority: 2 });
+    const realNow = Date.now.bind(Date);
+    let shift = 0;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => realNow() + shift);
+    const fetch = vi.fn(async () => {
+      shift += AI_TOTAL_BUDGET_MS - 1_000; // penyedia pertama "makan" hampir seluruh tenggat lalu gagal
+      return new Response("{}", { status: 500 });
+    });
+    vi.stubGlobal("fetch", fetch);
+    await expect(ai.ask("s", "p", { feature: "asisten" })).rejects.toMatchObject({ status: 502 });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    nowSpy.mockRestore();
   });
 });
 

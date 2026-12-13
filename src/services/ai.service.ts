@@ -6,8 +6,10 @@
 // - Penyedia AI: layanan model AI di internet (Gemini, Groq, OpenRouter, NVIDIA). Admin hanya memilih jenisnya;
 //   alamat API-nya ditulis tetap di kode. API key disimpan terenkripsi dan tidak pernah dikirim balik utuh.
 // - Urutan fallback: penyedia aktif dicoba satu per satu menurut `priority` (angka kecil dulu). Bila satu gagal
-//   (kuota habis, key ditolak, error, atau tidak menjawab dalam 30 detik), penyedia itu diistirahatkan sebentar
+//   (kuota habis, key ditolak, error, atau tidak menjawab dalam 15 detik), penyedia itu diistirahatkan sebentar
 //   (cooldown) lalu penyedia berikutnya dicoba. GEMINI_API_KEY di env menjadi cadangan paling akhir.
+// - Tenggat total: satu pertanyaan paling lama ±25 detik untuk semua percobaan, supaya jawaban (atau galat) sampai
+//   sebelum router Heroku memutus permintaan pada 30 detik dan sebelum web berhenti menunggu (28 detik).
 // - Token: satuan potongan teks yang dihitung penyedia; token masuk = panjang pertanyaan, token keluar = panjang
 //   jawaban. Latensi = lama menunggu jawaban (milidetik). Keduanya dicatat per percobaan di tabel ai_usage.
 import { ResultSetHeader, RowDataPacket } from "mysql2";
@@ -38,6 +40,15 @@ type TokenUsage = { prompt: number | null; completion: number | null; total: num
  */
 export type AiContext = { feature: "asisten" | "rekomendasi" | "uji"; userId?: number | null };
 
+/** Tenggat total semua percobaan untuk satu pertanyaan (milidetik). */
+export const AI_TOTAL_BUDGET_MS = 25_000;
+/** Batas tunggu satu penyedia di dalam tenggat total (milidetik). */
+export const AI_PROVIDER_TIMEOUT_MS = 15_000;
+// Sisa tenggat minimal untuk mencoba penyedia berikutnya; kurang dari ini, percobaan dihentikan.
+const AI_MIN_ATTEMPT_MS = 3_000;
+// Batas tunggu uji koneksi admin (tidak dibatasi tenggat pertanyaan).
+const TEST_TIMEOUT_MS = 30_000;
+
 // Galat dari penyedia yang boleh dilewati ke penyedia berikutnya; membawa lama istirahat (detik) untuk penyedia itu.
 class ProviderError extends Error {
   constructor(
@@ -48,14 +59,14 @@ class ProviderError extends Error {
   }
 }
 
-// Mengirim POST ke penyedia (batas tunggu 30 detik) dan mengubah setiap kegagalan menjadi ProviderError berisi pesan
+// Mengirim POST ke penyedia (batas tunggu `timeoutMs`) dan mengubah setiap kegagalan menjadi ProviderError berisi pesan
 // untuk admin dan lama istirahat: tidak menjawab 30 dtk, kuota habis (429) sesuai header Retry-After bila ada (bawaan
 // 60 dtk, maks 1 jam), key ditolak (401/403) atau model salah (400/404) 10 menit, error server 30 dtk.
-async function postJson(url: string, init: RequestInit): Promise<any> {
+async function postJson(url: string, init: RequestInit, timeoutMs: number): Promise<any> {
   // 1. Kirim permintaan; gagal jaringan atau lewat batas waktu = penyedia tidak menjawab.
   let res: Response;
   try {
-    res = await fetch(url, { ...init, signal: AbortSignal.timeout(30_000) });
+    res = await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
   } catch {
     throw new ProviderError("Tidak menjawab (timeout/jaringan).", 30);
   }
@@ -90,27 +101,32 @@ const toTokenUsage = (promptTokens: unknown, completionTokens: unknown, total: u
   };
 };
 
-// Memanggil satu penyedia dengan prompt sistem (aturan untuk AI) dan pesan pengguna. Gemini memakai format
-// generateContent milik Google; penyedia lain memakai format chat completions ala OpenAI. Jawaban kosong dianggap
-// gagal.
+// Memanggil satu penyedia dengan prompt sistem (aturan untuk AI) dan pesan pengguna, paling lama `timeoutMs`. Gemini
+// memakai format generateContent milik Google; penyedia lain memakai format chat completions ala OpenAI. Jawaban kosong
+// dianggap gagal.
 async function callProvider(
   provider: Provider,
   system: string,
   message: string,
+  timeoutMs: number,
 ): Promise<{ text: string; tokens: TokenUsage }> {
   let text: string | undefined;
   let tokens: TokenUsage;
   // 1. Gemini: teks jawaban dari candidates, token dari usageMetadata.
   if (provider.type === "gemini") {
-    const body = await postJson(`${PROVIDER_TYPES.gemini.url}/${encodeURIComponent(provider.model)}:generateContent`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-goog-api-key": provider.key },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: system }] },
-        contents: [{ role: "user", parts: [{ text: message }] }],
-        generationConfig: { temperature: 0.4, maxOutputTokens: 1024 },
-      }),
-    });
+    const body = await postJson(
+      `${PROVIDER_TYPES.gemini.url}/${encodeURIComponent(provider.model)}:generateContent`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-goog-api-key": provider.key },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: system }] },
+          contents: [{ role: "user", parts: [{ text: message }] }],
+          generationConfig: { temperature: 0.4, maxOutputTokens: 1024 },
+        }),
+      },
+      timeoutMs,
+    );
     text = body?.candidates?.[0]?.content?.parts
       ?.map((part: { text?: string }) => part.text ?? "")
       .join("")
@@ -122,23 +138,27 @@ async function callProvider(
     );
   } else {
     // 2. Penyedia lain: teks jawaban dari choices, token dari usage.
-    const body = await postJson(PROVIDER_TYPES[provider.type].url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${provider.key}`,
-        ...(provider.type === "openrouter" ? { "X-Title": "KateringKita" } : {}),
+    const body = await postJson(
+      PROVIDER_TYPES[provider.type].url,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${provider.key}`,
+          ...(provider.type === "openrouter" ? { "X-Title": "KateringKita" } : {}),
+        },
+        body: JSON.stringify({
+          model: provider.model,
+          temperature: 0.4,
+          max_tokens: 1024,
+          messages: [
+            { role: "system", content: system },
+            { role: "user", content: message },
+          ],
+        }),
       },
-      body: JSON.stringify({
-        model: provider.model,
-        temperature: 0.4,
-        max_tokens: 1024,
-        messages: [
-          { role: "system", content: system },
-          { role: "user", content: message },
-        ],
-      }),
-    });
+      timeoutMs,
+    );
     text = body?.choices?.[0]?.message?.content?.trim();
     tokens = toTokenUsage(body?.usage?.prompt_tokens, body?.usage?.completion_tokens, body?.usage?.total_tokens);
   }
@@ -245,22 +265,33 @@ async function loadProviders(): Promise<{ ready: Provider[]; configured: boolean
 export const ai = {
   /**
    * Mengirim pertanyaan ke penyedia AI menurut urutan fallback dan mengembalikan jawaban pertama yang berhasil.
-   * Setiap percobaan dicatat di tabel ai_usage.
+   * Setiap percobaan dicatat di tabel ai_usage. Semua percobaan berbagi tenggat {@link AI_TOTAL_BUDGET_MS}; tiap
+   * penyedia ditunggu paling lama {@link AI_PROVIDER_TIMEOUT_MS} atau sisa tenggat bila lebih pendek.
    * @param system  prompt sistem: aturan dan peran untuk AI
    * @param message pesan pengguna yang sudah disiapkan pemanggil
    * @param context fitur pemanggil dan id pengguna, untuk pencatatan pemakaian
    * @returns teks jawaban AI
-   * @throws 503 bila belum ada penyedia yang diatur sama sekali, 502 bila semua penyedia gagal atau sedang istirahat
+   * @throws 503 bila belum ada penyedia yang diatur sama sekali, 502 bila semua penyedia gagal, sedang istirahat, atau
+   *         tenggat habis
    */
   async ask(system: string, message: string, context: AiContext): Promise<string> {
     // 1. Ambil penyedia yang siap; tanpa penyedia sama sekali = fitur AI belum diaktifkan.
     const { ready, configured } = await loadProviders();
     if (!configured) throw new AppError(503, "SERVICE_UNAVAILABLE", "Asisten AI belum diaktifkan.");
-    // 2. Coba satu per satu; berhasil = tandai sehat, catat, dan kembalikan jawaban.
+    // 2. Coba satu per satu dalam tenggat total; berhasil = tandai sehat, catat, dan kembalikan jawaban. Sisa tenggat
+    //    yang terlalu kecil menghentikan percobaan supaya pengguna segera mendapat galat yang jelas.
+    const deadline = Date.now() + AI_TOTAL_BUDGET_MS;
     for (const provider of ready) {
       const startedAt = Date.now();
+      const remainingMs = deadline - startedAt;
+      if (remainingMs < AI_MIN_ATTEMPT_MS) break;
       try {
-        const { text, tokens } = await callProvider(provider, system, message);
+        const { text, tokens } = await callProvider(
+          provider,
+          system,
+          message,
+          Math.min(AI_PROVIDER_TIMEOUT_MS, remainingMs),
+        );
         await markProviderOk(provider);
         await recordUsage(provider, context, Date.now() - startedAt, { tokens });
         return text;
@@ -271,7 +302,7 @@ export const ai = {
         await recordUsage(provider, context, Date.now() - startedAt, { error: error.message });
       }
     }
-    // 4. Semua penyedia gagal.
+    // 4. Semua penyedia gagal atau tenggat habis.
     throw new AppError(502, "UPSTREAM_ERROR", "Asisten AI sedang tidak bisa dihubungi. Coba lagi sebentar lagi.");
   },
 };
@@ -434,7 +465,12 @@ export async function testAiProvider(idRaw: unknown) {
   // 2. Kirim pertanyaan uji; berhasil atau gagal sama-sama dicatat dan status penyedia diperbarui.
   const startedAt = Date.now();
   try {
-    const { text, tokens } = await callProvider(provider, "Jawab sangat singkat.", "Balas dengan kata: OK");
+    const { text, tokens } = await callProvider(
+      provider,
+      "Jawab sangat singkat.",
+      "Balas dengan kata: OK",
+      TEST_TIMEOUT_MS,
+    );
     await markProviderOk(provider);
     await recordUsage(provider, { feature: "uji" }, Date.now() - startedAt, { tokens });
     return { ok: true, ms: Date.now() - startedAt, sample: text.slice(0, 80) };

@@ -282,3 +282,9 @@ test("extractKeywords: buang kata umum, angka, dan kata setelah negasi", () => {
   expect(extractKeywords("Makan siang 5 orang, TIDAK pedas; nasi-goreng!!")).toEqual(["siang", "nasi", "goreng"]);
   expect(extractKeywords("tanpa daging, ayam ayam ok")).toEqual(["ayam"]);
 });
+
+test("extractKeywords: bahan yang disebut alergi/pantangan tidak dijadikan kata kunci", () => {
+  expect(extractKeywords("alergi kacang, snack box")).toEqual(["snack", "box"]);
+  expect(extractKeywords("Saya alergik udang, mau nasi ayam")).toEqual(["nasi", "ayam"]);
+  expect(extractKeywords("pantang santan dan hindari sambal, menu sayur")).toEqual(["sayur"]);
+});
