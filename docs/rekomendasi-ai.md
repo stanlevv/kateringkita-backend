@@ -10,8 +10,14 @@ backend mengembalikan usulan keranjang per toko dari menu yang **benar-benar ter
    Diurutkan menurut kecocokan kata kunci kalimat pembeli, lalu terlaris, lalu rating. Maksimal 40 kandidat.
 2. **Pilih (generation)**: kandidat + kalimat pembeli dikirim ke AI gateway (penyedia AI yang diatur admin
    di `/admin/ai`). AI hanya boleh menjawab id menu dari kandidat + jumlah.
+   Bahan yang disebut sesudah "alergi", "tanpa", "pantang", "hindari", atau "bebas" (mis. "alergi kacang dan udang")
+   menyaring kandidat: menu yang nama/keterangan/kategorinya memuat bahan itu atau masakan umum berbahan itu
+   (kacang → gado-gado, pecel, siomay, sate, …) tidak pernah dikirim ke AI maupun ke cadangan. Keterangan menu
+   seperti "tidak pedas" atau "bebas kacang" tidak ikut tersaring.
 3. **Validasi ulang** di backend: id di luar kandidat dibuang, `qty` dijepit ke `min_order_qty`, stok,
    dan sisa anggaran; harga dan subtotal dihitung dari database, bukan dari AI.
+   Bila `portions` diisi dan hanya satu menu yang terpilih, `qty`-nya dinaikkan ke `portions` (tetap dijepit
+   stok/anggaran). Bila total porsi masih kurang, `summary` diberi catatan "Rekomendasi ini baru mencakup X dari Y porsi…".
 4. Bila AI belum diaktifkan admin, semua penyedia gagal, atau jawabannya rusak: **cadangan** tanpa AI
    (menu teratas hasil langkah 1, `qty` = `portions`). Respons tetap 200.
 
@@ -69,6 +75,8 @@ AI tidak "dilatih": setiap permintaan membaca menu dan stok terbaru, jadi peruba
 ```
 
 - `source`: `"ai"` atau `"fallback"` (tanpa AI). Tampilkan `summary` apa adanya.
+  `summary` bisa diakhiri catatan server: kekurangan porsi, atau bahan alergi/pantangan yang sudah disaring
+  (selalu disertai saran memastikan ke penjual, karena data bahan menu belum lengkap).
 - `groups`: satu grup = satu toko (checkout per toko). Bisa kosong; `summary` menjelaskan alasannya
   (mis. anggaran tidak cukup, tidak ada menu yang cocok).
 - `menu` berbentuk sama dengan kartu di `GET /menus` (id, name, image_url, price, unit_label, category,
