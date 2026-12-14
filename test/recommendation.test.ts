@@ -265,6 +265,78 @@ describe("rekomendasi AI pembeli", () => {
     expect(spy).not.toHaveBeenCalled();
   });
 
+  test("alergi: menu berbahan alergen tidak jadi kandidat, juga di cadangan; ringkasan memberi tahu", async () => {
+    const peanutMenu = await insertMenu(setup.idB, {
+      name: "Gado-gado",
+      description: "Sayur rebus dengan bumbu kacang",
+      price: 10000,
+      sold_total: 100,
+    });
+    try {
+      // AI tetap memilih menu berkacang: tidak mungkin lolos karena bukan kandidat.
+      const spy = mockAnswer(
+        JSON.stringify({
+          summary: "Pilihan aman.",
+          items: [
+            { id: peanutMenu, qty: 2 },
+            { id: specialMenu, qty: 2 },
+          ],
+        }),
+      );
+      const data = (await requestRecommendation({ question: "makan siang 2 orang, alergi kacang" }).expect(200)).body
+        .data;
+      const userPrompt = String(spy.mock.calls[0][1]);
+      expect(userPrompt).not.toContain("Gado-gado");
+      expect(userPrompt).toContain("DIHINDARI: kacang");
+      expect(data.groups.flatMap((g: any) => g.items.map((i: any) => i.menu.id))).toEqual([specialMenu]);
+      expect(data.summary).toMatch(/^Pilihan aman\. .*memuat kacang sudah disaring.*pastikan ke penjual\.$/);
+      // Cadangan: tanpa saringan, Gado-gado (terlaris) akan jadi pilihan teratas.
+      vi.spyOn(ai, "ask").mockRejectedValue(new AppError(502, "UPSTREAM_ERROR", "x"));
+      const fallback = (await requestRecommendation({ question: "yang enak, alergi kacang" }).expect(200)).body.data;
+      expect(fallback.source).toBe("fallback");
+      expect(fallback.groups[0].items[0].menu.id).not.toBe(peanutMenu);
+      // Tanpa alergi, menu itu tetap bisa direkomendasikan dan tidak ada catatan saringan.
+      const plain = (await requestRecommendation({ question: "yang enak dong" }).expect(200)).body.data;
+      expect(plain.groups[0].items[0].menu.id).toBe(peanutMenu);
+      expect(plain.summary).not.toMatch(/disaring/);
+    } finally {
+      await db.query("DELETE FROM menus WHERE id = ?", [peanutMenu]);
+    }
+  });
+
+  test("porsi: satu menu dinaikkan ke porsi yang diminta; kekurangan dicatat di ringkasan", async () => {
+    // AI memilih satu menu tetapi terlalu sedikit → dinaikkan ke 5 (stok 20 cukup), tanpa catatan.
+    mockAnswer(JSON.stringify({ summary: "Nasi goreng.", items: [{ id: specialMenu, qty: 2, reason: "Kenyang" }] }));
+    let data = (await requestRecommendation({ question: "nasi goreng", portions: 5 }).expect(200)).body.data;
+    expect(data.groups[0].items.map((i: any) => [i.menu.id, i.qty, i.reason])).toEqual([[specialMenu, 5, "Kenyang"]]);
+    expect([data.total, data.summary]).toEqual([75000, "Nasi goreng."]);
+    // Beberapa menu: pembagian porsi tidak diubah, tetapi total yang kurang diberitahukan.
+    mockAnswer(
+      JSON.stringify({
+        summary: "Campur.",
+        items: [
+          { id: specialMenu, qty: 1 },
+          { id: icedTeaMenu, qty: 1 },
+        ],
+      }),
+    );
+    data = (await requestRecommendation({ question: "nasi goreng", portions: 5 }).expect(200)).body.data;
+    expect(data.groups[0].items.map((i: any) => i.qty)).toEqual([1, 1]);
+    expect(data.summary).toBe(
+      "Campur. Rekomendasi ini baru mencakup 2 dari 5 porsi yang diminta; tambah menu lain atau ubah anggaran.",
+    );
+    // Anggaran membatasi: satu menu dinaikkan hanya sampai muat anggaran, sisanya diberitahukan.
+    mockAnswer(JSON.stringify({ summary: "Hemat.", items: [{ id: specialMenu, qty: 1 }] }));
+    data = (await requestRecommendation({ question: "nasi goreng", portions: 5, budget: 45000 }).expect(200)).body.data;
+    expect(data.groups[0].items[0].qty).toBe(3);
+    expect(data.summary).toMatch(/baru mencakup 3 dari 5 porsi/);
+    // Cadangan dengan stok kurang (Nasi Goreng Kampung sisa 3) juga diberitahukan, tidak diam-diam.
+    vi.spyOn(ai, "ask").mockRejectedValue(new AppError(502, "UPSTREAM_ERROR", "x"));
+    data = (await requestRecommendation({ question: "nasi goreng kampung", portions: 10 }).expect(200)).body.data;
+    expect(data.groups[0].items.map((i: any) => [i.menu.id, i.qty])).toEqual([[kampungMenu, 3]]);
+    expect(data.summary).toMatch(/tidak tersedia.*baru mencakup 3 dari 10 porsi/);
+  });
+
   test("akses & validasi", async () => {
     await requestRecommendation({ question: "nasi goreng" }, null).expect(401);
     await requestRecommendation({ question: "nasi goreng" }, setup.tokenA).expect(403);
