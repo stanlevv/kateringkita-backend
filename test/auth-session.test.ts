@@ -4,6 +4,7 @@ import request from "supertest";
 import { beforeEach, expect, test, vi } from "vitest";
 import app from "../src/app";
 import db from "../src/config/db";
+import { env } from "../src/config/env";
 import { migrate } from "../src/scripts/migrate";
 import { loginLimiter } from "../src/middleware/rate-limiter";
 import { resetTestDatabase } from "./helpers/db";
@@ -55,6 +56,13 @@ test("/me token rusak → 401", async () => {
 test("/me token ditandatangani secret lain → 401", async () => {
   const forged = jwt.sign({ sub: "1", role: "merchant" }, "x".repeat(40), { jwtid: "abc" });
   expect((await getMe(forged)).status).toBe(401);
+});
+
+test("/me token sah yang ditandatangani ulang dengan algoritma lain (HS512) → 401", async () => {
+  const { sub, role, jti } = jwt.decode(merchantToken) as jwt.JwtPayload;
+  const resigned = jwt.sign({ sub, role }, env.JWT_SECRET, { jwtid: jti, algorithm: "HS512", expiresIn: "1h" });
+  expect((await getMe(merchantToken)).status).toBe(200);
+  expect((await getMe(resigned)).status).toBe(401);
 });
 
 test("/me merchant → user + merchant.slug", async () => {

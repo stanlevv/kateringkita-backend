@@ -41,7 +41,8 @@ export async function getSession(req: Request): Promise<AuthedRequest["auth"] | 
   // 2. Periksa tanda tangan dan masa berlaku token; token rusak atau kedaluwarsa dianggap tidak login.
   let payload;
   try {
-    payload = jwt.verify(header.slice(7), env.JWT_SECRET);
+    // Algoritma dikunci ke HS256 (sama dengan jwt.sign di auth.service.ts) supaya token dengan algoritma lain ditolak.
+    payload = jwt.verify(header.slice(7), env.JWT_SECRET, { algorithms: ["HS256"] });
   } catch {
     return null;
   }
